@@ -268,7 +268,7 @@ mod tests {
     fn contains() -> TestResult<()> {
         let (mut rng, _) = seeded_rng(None);
         let SstFixture {
-            dir: _,
+            dir: _dir,
             filepath: _,
             sstable,
             entries,
@@ -291,7 +291,7 @@ mod tests {
     fn get() -> TestResult<()> {
         let (mut rng, _) = seeded_rng(None);
         let SstFixture {
-            dir: _,
+            dir: _dir,
             filepath: _,
             mut sstable,
             entries,
