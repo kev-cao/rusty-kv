@@ -1,7 +1,4 @@
-use crate::storage::{
-    memtable::{MemTableImpl, wal::Wal},
-    sstable::SsTable,
-};
+use crate::storage::{memtable::MemTable, sstable::SsTable};
 
 pub trait StorageEngine {
     fn put(&self, key: Vec<u8>, value: Vec<u8>);
@@ -9,8 +6,8 @@ pub trait StorageEngine {
     fn get(&self, key: &[u8]) -> Option<&[u8]>;
 }
 
-pub struct StorageEngineImpl<W: Wal> {
-    memtable: MemTableImpl<W>,
-    frozen_memtables: Vec<MemTableImpl<W>>,
+pub struct StorageEngineImpl {
+    memtable: MemTable,
+    frozen_memtables: Vec<MemTable>,
     sstables: Vec<Vec<SsTable>>,
 }

@@ -28,21 +28,13 @@ pub enum SyncMode {
     Async,
 }
 
-pub trait Wal {
-    /// Appends a key-value pair to the WAL.
-    fn append(&mut self, key: &Key, value: &Value) -> Result<(), WalError>;
-    /// Synchronously forces the OS to flush all cached data to the physical
-    /// disk, ensuring durability. Only meaningful in Async mode.
-    fn sync(&mut self) -> Result<(), WalError>;
-}
-
-pub struct FileWal {
+pub struct Wal {
     path: PathBuf,
     file: io::BufWriter<fs::File>,
     mode: SyncMode,
 }
 
-impl FileWal {
+impl Wal {
     /// Creates a new WAL file at the specified filepath. If the file already
     /// exists, it will be truncated.
     pub fn new(path: impl Into<path::PathBuf>, mode: SyncMode) -> Result<Self, WalError> {
@@ -92,10 +84,9 @@ impl FileWal {
         self.sync()?;
         Ok(self.path)
     }
-}
 
-impl Wal for FileWal {
-    fn append(&mut self, key: &Key, value: &Value) -> Result<(), WalError> {
+    /// Appends a key-value pair to the WAL.
+    pub fn append(&mut self, key: &Key, value: &Value) -> Result<(), WalError> {
         write_kv(&mut self.file, key, value)?;
         self.file.flush()?;
         if self.mode == SyncMode::Sync {
@@ -104,37 +95,11 @@ impl Wal for FileWal {
         Ok(())
     }
 
-    fn sync(&mut self) -> Result<(), WalError> {
+    /// Synchronously forces the OS to flush all cached data to the physical
+    /// disk, ensuring durability. Only meaningful in Async mode.
+    pub fn sync(&mut self) -> Result<(), WalError> {
         self.file.flush()?;
         self.file.get_ref().sync_all()?;
-        Ok(())
-    }
-}
-
-pub struct MemWal {
-    bytes: Vec<u8>,
-}
-
-impl MemWal {
-    /// Creates a new in-memory WAL instance. This is primarily intended for
-    /// testing.
-    pub fn new() -> Self {
-        Self { bytes: Vec::new() }
-    }
-
-    /// Recovers all key-value pairs from the in-memory WAL in the order in
-    /// which they were appended.
-    pub fn recover(bytes: &[u8]) -> Result<KVs, WalError> {
-        read_kvs(bytes)
-    }
-}
-
-impl Wal for MemWal {
-    fn append(&mut self, key: &Key, value: &Value) -> Result<(), WalError> {
-        write_kv(&mut self.bytes, key, value)
-    }
-
-    fn sync(&mut self) -> Result<(), WalError> {
         Ok(())
     }
 }
@@ -234,7 +199,7 @@ mod tests {
         println!("using sync mode {:?}", mode);
 
         let tmp = NamedTempFile::new().expect("failed to create temp file");
-        let mut wal = FileWal::new(tmp.path(), mode).expect("failed to create WAL");
+        let mut wal = Wal::new(tmp.path(), mode).expect("failed to create WAL");
 
         let mut appended: KVs = Vec::new();
         for _ in 0..100 {
@@ -253,80 +218,80 @@ mod tests {
             tmp.path(),
             "expected the path returned on close to match the original path",
         );
-        let recovered = FileWal::recover(&path).expect("failed to recover WAL");
+        let recovered = Wal::recover(&path).expect("failed to recover WAL");
 
         assert_eq!(
             recovered, appended,
             "recovered KVs did not match appended KVs"
         );
-        FileWal::delete(&path).expect("failed to delete WAL");
+        Wal::delete(&path).expect("failed to delete WAL");
     }
 
     #[test]
     fn corrupted_key_len() {
-        let mut wal = MemWal::new();
-        wal.append(&key(b"key".as_ref()), &value(b"value".as_ref()))
+        let mut bytes = Vec::new();
+        write_kv(&mut bytes, &key(b"key".as_ref()), &value(b"value".as_ref()))
             .expect("failed to write KV to WAL");
 
-        wal.bytes[0..size_of::<KeyLen>()].copy_from_slice(&12u16.to_le_bytes());
+        bytes[0..size_of::<KeyLen>()].copy_from_slice(&12u16.to_le_bytes());
 
-        MemWal::recover(&wal.bytes)
+        read_kvs(bytes.as_slice())
             .expect_err("expected recovery to fail due to corrupted key length");
     }
 
     #[test]
     fn corrupted_key_bytes() {
-        let mut wal = MemWal::new();
+        let mut bytes = Vec::new();
         let key: &Key = &key(b"key".as_ref());
         let value: &Value = &value(b"value".as_ref());
-        wal.append(key, value).expect("failed to write KV to WAL");
+        write_kv(&mut bytes, key, value).expect("failed to write KV to WAL");
 
         let idx_bytes = size_of::<KeyLen>();
-        wal.bytes[idx_bytes..idx_bytes + key.len() as usize].copy_from_slice(b"kay");
+        bytes[idx_bytes..idx_bytes + key.len() as usize].copy_from_slice(b"kay");
 
-        MemWal::recover(&wal.bytes)
+        read_kvs(bytes.as_slice())
             .expect_err("expected recovery to fail due to corrupted key bytes");
     }
 
     #[test]
     fn corrupted_value_len() {
-        let mut wal = MemWal::new();
+        let mut bytes = Vec::new();
         let key: &Key = &key(b"key".as_ref());
         let value: &Value = &value(b"value".as_ref());
-        wal.append(key, value).expect("failed to write KV to WAL");
+        write_kv(&mut bytes, key, value).expect("failed to write KV to WAL");
 
         let val_idx = size_of::<KeyLen>() + key.len() as usize;
-        wal.bytes[val_idx..val_idx + size_of::<ValueLen>()].copy_from_slice(&2u32.to_le_bytes());
+        bytes[val_idx..val_idx + size_of::<ValueLen>()].copy_from_slice(&2u32.to_le_bytes());
 
-        MemWal::recover(&wal.bytes)
+        read_kvs(bytes.as_slice())
             .expect_err("expected recovery to fail due to corrupted value length");
     }
 
     #[test]
     fn corrupted_value_bytes() {
-        let mut wal = MemWal::new();
+        let mut bytes = Vec::new();
         let key: &Key = &key(b"key".as_ref());
         let value: &Value = &value(b"value".as_ref());
-        wal.append(key, value).expect("failed to write KV to WAL");
+        write_kv(&mut bytes, key, value).expect("failed to write KV to WAL");
 
         let val_idx = size_of::<KeyLen>() + key.len() as usize + size_of::<ValueLen>();
-        wal.bytes[val_idx..val_idx + value.len() as usize].copy_from_slice(b"valye");
+        bytes[val_idx..val_idx + value.len() as usize].copy_from_slice(b"valye");
 
-        MemWal::recover(&wal.bytes)
+        read_kvs(bytes.as_slice())
             .expect_err("expected recovery to fail due to corrupted value bytes");
     }
 
     #[test]
     fn corrupted_checksum() {
-        let mut wal = MemWal::new();
+        let mut bytes = Vec::new();
         let key: &Key = &key(b"key".as_ref());
         let value: &Value = &value(b"value".as_ref());
-        wal.append(key, value).expect("failed to write KV to WAL");
+        write_kv(&mut bytes, key, value).expect("failed to write KV to WAL");
 
-        let bytes_len = wal.bytes.len();
-        wal.bytes[bytes_len - 1] ^= 0xFF;
+        let bytes_len = bytes.len();
+        bytes[bytes_len - 1] ^= 0xFF;
 
-        MemWal::recover(&wal.bytes)
+        read_kvs(bytes.as_slice())
             .expect_err("expected recovery to fail due to corrupted checksum");
     }
 }

@@ -13,18 +13,18 @@ pub enum MemTableError {
     WalOp { source: wal::WalError },
 }
 
-pub struct MemTableImpl<W: Wal> {
+pub struct MemTable {
     id: u64,
     btree: BTree<Key, Value>,
-    wal: W,
+    wal: Wal,
     max_size: usize,
     current_size: usize,
 }
 
-/// The MemTableImpl is an in-memory sorted structure that provides
+/// The MemTable is an in-memory sorted structure that provides
 /// high-performance writes and reads. It is backed by a Write-Ahead Log (WAL)
 /// to ensure durability in the event of a crash.
-impl<W: Wal> MemTableImpl<W> {
+impl MemTable {
     /// Inserts a key-value pair.
     pub fn put(&mut self, key: Key, value: Value) -> Result<(), MemTableError> {
         self.wal.append(&key, &value)?;
@@ -56,12 +56,7 @@ impl<W: Wal> MemTableImpl<W> {
     pub fn sync(&mut self) -> Result<(), MemTableError> {
         self.wal.sync().map_err(Into::into)
     }
-}
 
-pub type MemTableProd = MemTableImpl<wal::FileWal>;
-pub type MemTableDev = MemTableImpl<wal::MemWal>;
-
-impl MemTableImpl<wal::FileWal> {
     /// Creates a new MemTable with a given ID and size threshold. The WAL is
     /// written to the directory specified by path.
     pub fn new(id: u64, path: impl AsRef<Path>, max_size: usize) -> Result<Self, MemTableError> {
@@ -70,7 +65,7 @@ impl MemTableImpl<wal::FileWal> {
             id,
             // TODO (kev-cao): Should set up configurations for WAL mode and
             // BTree degree.
-            wal: wal::FileWal::new(wal_path, wal::SyncMode::Async)?,
+            wal: Wal::new(wal_path, wal::SyncMode::Async)?,
             btree: BTree::new(16),
             current_size: 0,
             max_size,
@@ -84,7 +79,7 @@ impl MemTableImpl<wal::FileWal> {
         max_size: usize,
     ) -> Result<Self, MemTableError> {
         let wal_path = path.as_ref().join(format!("memtable_{}.wal", id));
-        let kvs = wal::FileWal::recover(&wal_path)?;
+        let kvs = Wal::recover(&wal_path)?;
         // TODO (kev-cao): Configurations for BTree degree.
         let mut btree: BTree<Key, Value> = BTree::new(16);
         let mut size: usize = 0;
@@ -95,24 +90,11 @@ impl MemTableImpl<wal::FileWal> {
         Ok(Self {
             id,
             // TODO (kev-cao): Same here.
-            wal: wal::FileWal::open(wal_path, wal::SyncMode::Async)?,
+            wal: Wal::open(wal_path, wal::SyncMode::Async)?,
             btree,
             current_size: size,
             max_size,
         })
-    }
-}
-
-impl MemTableImpl<wal::MemWal> {
-    /// Creates a new in-memory MemTable with a given ID and size threshold.
-    pub fn new(max_size: usize) -> Self {
-        Self {
-            id: 0,
-            wal: wal::MemWal::new(),
-            btree: BTree::new(16),
-            current_size: 0,
-            max_size,
-        }
     }
 }
 
@@ -129,7 +111,8 @@ mod tests {
     #[test]
     fn put_get_roundtrip() {
         let (mut rng, _) = seeded_rng(None);
-        let mut memtable = MemTableDev::new(1024);
+        let tmp = tempdir().expect("failed to create temp dir");
+        let mut memtable = MemTable::new(0, tmp.path(), 1024).expect("failed to create memtable");
 
         let mut appended: Vec<(Key, Value)> = Vec::new();
         for _ in 0..100 {
@@ -170,7 +153,8 @@ mod tests {
 
     #[test]
     fn is_full() {
-        let mut memtable = MemTableDev::new(10);
+        let tmp = tempdir().expect("failed to create temp dir");
+        let mut memtable = MemTable::new(0, tmp.path(), 10).expect("failed to create memtable");
         assert!(!memtable.is_full(), "memtable should not be full initially");
 
         memtable
@@ -196,7 +180,7 @@ mod tests {
     fn recover() {
         let tmp = tempdir().expect("failed to create temp dir");
         let mut memtable =
-            MemTableProd::new(0, tmp.path(), 1024).expect("failed to create file-backed memtable");
+            MemTable::new(0, tmp.path(), 1024).expect("failed to create file-backed memtable");
 
         for i in 0..100 {
             let key = key(format!("key{:02}", i).as_ref());
@@ -208,8 +192,7 @@ mod tests {
 
         memtable.sync().expect("failed to sync memtable");
 
-        let recovered =
-            MemTableProd::recover(0, tmp.path(), 1024).expect("failed to recover memtable");
+        let recovered = MemTable::recover(0, tmp.path(), 1024).expect("failed to recover memtable");
 
         let mut recovered_iter = recovered.iter();
 
